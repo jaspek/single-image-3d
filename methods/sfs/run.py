@@ -14,18 +14,81 @@ from si3d import io
 from si3d.datasets import NYUDepthV2
 
 
-def tsai_shah(gray: np.ndarray, tilt_deg: float, slant_deg: float, iters: int = 200) -> np.ndarray:
-    """Return relative depth Z (H, W) from a grayscale image in [0, 1].
-
-    TODO: implement the linear-approximation iteration of Tsai & Shah 1994.
+def tsai_shah(
+    gray: np.ndarray,
+    tilt_deg: float,
+    slant_deg: float,
+    iters: int = 200
+) -> np.ndarray:
+    """Estimate relative depth using Tsai-Shah-style
+    linear approximation and Jacobi iteration.
     """
-    raise NotImplementedError
+    gray = np.asarray(gray, dtype=np.float64)
+
+    # 1. Convert light angles to radians
+    tilt = np.deg2rad(tilt_deg)
+    slant = np.deg2rad(slant_deg)
+
+    # 2. Light source direction
+    lx = np.sin(slant) * np.cos(tilt)
+    ly = np.sin(slant) * np.sin(tilt)
+    lz = np.cos(slant)
+
+    # 3. Initialize depth map
+    z = np.zeros_like(gray)
+
+    # Numerical stability parameters
+    eps = 1e-6
+    damping = 0.5
+
+    # 4. Iterative depth reconstruction
+    for _ in range(iters):
+
+        center = z[1:, 1:]
+
+        # Backward finite differences
+        p = center - z[1:, :-1]
+        q = center - z[:-1, 1:]
+
+        # Lambertian reflectance
+        denominator = np.sqrt(1.0 + p**2 + q**2)
+        numerator = lx * p + ly * q + lz
+
+        reflectance = numerator / denominator
+
+        # Brightness residual
+        residual = gray[1:, 1:] - reflectance
+
+        # Derivative of reflectance with respect to Z
+        derivative = (
+            (lx + ly) / denominator
+            - numerator * (p + q) / denominator**3
+        )
+
+        # Stable depth update
+        delta = np.divide(
+            residual,
+            derivative,
+            out=np.zeros_like(residual),
+            where=np.abs(derivative) > eps
+        )
+
+        delta = np.clip(delta, -1.0, 1.0)
+
+        # Jacobi update
+        z_new = z.copy()
+        z_new[1:, 1:] = center + damping * delta
+        z = z_new
+
+    return z.astype(np.float32)
 
 
 def normals_from_z(z: np.ndarray) -> np.ndarray:
     p = np.gradient(z, axis=1)
     q = np.gradient(z, axis=0)
-    n = np.stack([-p, -q, -np.ones_like(z)], axis=-1)
+
+    n = np.stack([p, q, -np.ones_like(z)], axis=-1)
+
     return n / np.linalg.norm(n, axis=-1, keepdims=True)
 
 
