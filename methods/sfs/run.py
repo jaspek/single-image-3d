@@ -1,8 +1,12 @@
-"""Shape from shading on the NYU subset. Writes outputs/sfs/nyu/<id>.npy (relative depth)
-and <id>_normals.npy.
 
-    python methods/sfs/run.py --subset configs/subset_nyu.txt [--light-tilt 0 --light-slant 30]
+"""Shape from Shading on the NYU subset.
+
+Estimates relative depth and surface normals using a Tsai-Shah-style approach.
+
+Usage:
+    python methods/sfs/run.py --subset configs/subset_nyu.txt
 """
+
 from __future__ import annotations
 
 import argparse
@@ -20,52 +24,52 @@ def tsai_shah(
     slant_deg: float,
     iters: int = 200
 ) -> np.ndarray:
-    """Estimate relative depth using Tsai-Shah-style
-    linear approximation and Jacobi iteration.
-    """
+    """Estimate relative depth using linear approximation and Jacobi iteration."""
+
     gray = np.asarray(gray, dtype=np.float64)
 
-    # 1. Convert light angles to radians
+    # Convert light angles to radians.
     tilt = np.deg2rad(tilt_deg)
     slant = np.deg2rad(slant_deg)
 
-    # 2. Light source direction
+    # Calculate the 3D light direction from tilt and slant.
     lx = np.sin(slant) * np.cos(tilt)
     ly = np.sin(slant) * np.sin(tilt)
     lz = np.cos(slant)
 
-    # 3. Initialize depth map
+    # Initialize the depth map as a flat surface.
     z = np.zeros_like(gray)
 
-    # Numerical stability parameters
+    # Avoid near-zero division and reduce unstable updates.
     eps = 1e-6
     damping = 0.5
 
-    # 4. Iterative depth reconstruction
+    # Iteratively refine the depth estimate.
     for _ in range(iters):
 
+        # Keep the first row and column fixed as boundary conditions.
         center = z[1:, 1:]
 
-        # Backward finite differences
+        # Calculate horizontal and vertical surface slopes.
         p = center - z[1:, :-1]
         q = center - z[:-1, 1:]
 
-        # Lambertian reflectance
+        # Predict surface brightness using Lambertian reflectance.
         denominator = np.sqrt(1.0 + p**2 + q**2)
         numerator = lx * p + ly * q + lz
 
         reflectance = numerator / denominator
 
-        # Brightness residual
+        # Difference between observed and predicted brightness.
         residual = gray[1:, 1:] - reflectance
 
-        # Derivative of reflectance with respect to Z
+        # Calculate how reflectance changes with the current depth.
         derivative = (
             (lx + ly) / denominator
             - numerator * (p + q) / denominator**3
         )
 
-        # Stable depth update
+        # Estimate depth correction and avoid near-zero derivatives.
         delta = np.divide(
             residual,
             derivative,
@@ -73,9 +77,10 @@ def tsai_shah(
             where=np.abs(derivative) > eps
         )
 
+        # Limit large corrections for numerical stability.
         delta = np.clip(delta, -1.0, 1.0)
 
-        # Jacobi update
+        # Jacobi update: use the previous depth map for all corrections.
         z_new = z.copy()
         z_new[1:, 1:] = center + damping * delta
         z = z_new
@@ -84,15 +89,21 @@ def tsai_shah(
 
 
 def normals_from_z(z: np.ndarray) -> np.ndarray:
+    """Calculate unit surface normals from relative depth."""
+
+    # Compute horizontal and vertical depth gradients.
     p = np.gradient(z, axis=1)
     q = np.gradient(z, axis=0)
 
+    # Construct camera-facing normals and normalize them.
     n = np.stack([p, q, -np.ones_like(z)], axis=-1)
 
     return n / np.linalg.norm(n, axis=-1, keepdims=True)
 
 
 def main() -> None:
+
+    # Configure dataset, lighting and iteration parameters.
     ap = argparse.ArgumentParser()
     ap.add_argument("--subset", default="configs/subset_nyu.txt")
     ap.add_argument("--data-root", default="data/nyu")
@@ -101,10 +112,17 @@ def main() -> None:
     ap.add_argument("--iters", type=int, default=200)
     a = ap.parse_args()
 
+    # Load the dataset and process the selected images.
     ds = NYUDepthV2(a.data_root)
     for i in tqdm(io.read_subset(a.subset)):
+
+        # Convert RGB to grayscale and normalize to [0, 1].
         gray = ds.image(i).astype(np.float32).mean(axis=-1) / 255.0
+
+        # Reconstruct relative depth.
         z = tsai_shah(gray, a.light_tilt, a.light_slant, a.iters)
+
+        # Save depth and surface normals for evaluation.
         io.save_depth("sfs", i, z, normals_from_z(z))
 
 

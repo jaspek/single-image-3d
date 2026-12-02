@@ -15,6 +15,7 @@ from si3d.eval import (
 
 
 def main():
+    # Load the dataset and shared subset.
     ds = NYUDepthV2("data/nyu")
     ids = io.read_subset("configs/subset_nyu.txt")
 
@@ -22,6 +23,8 @@ def main():
     perspective_rows = []
 
     for i in ids:
+
+        # Load ground truth, predicted depth and direct SfS normals.
         gt = ds.depth(i)
         pred = io.load_depth("sfs", i)
         direct_n = io.load_normals("sfs", i)
@@ -29,22 +32,26 @@ def main():
         if pred is None or direct_n is None:
             continue
 
+        # Select valid pixels within the standard NYU evaluation crop.
         mask = eval_mask(
             gt, MIN_DEPTH, MAX_DEPTH, EIGEN_CROP
         )
 
+        # Align relative depth to ground truth using scale and offset.
         pred_a = align_pred(
             pred, gt, mask, "affine", "depth"
         )
 
+        # Restrict aligned depth to the valid NYU depth range.
         pred_a = np.clip(
             pred_a, MIN_DEPTH, MAX_DEPTH
         )
 
+        # Calculate perspective normals using camera intrinsics.
         gt_n = normals_from_depth(gt, K)
         perspective_n = normals_from_depth(pred_a, K)
 
-        # Use the same valid pixels for both methods
+        # Use the same valid pixels for a fair comparison.
         common_mask = (
             mask
             & np.isfinite(direct_n).all(axis=-1)
@@ -52,10 +59,12 @@ def main():
             & np.isfinite(gt_n).all(axis=-1)
         )
 
+        # Evaluate normals calculated directly from SfS gradients.
         direct_rows.append(
             normal_metrics(direct_n, gt_n, common_mask)
         )
 
+        # Evaluate perspective normals from the aligned depth map.
         perspective_rows.append(
             normal_metrics(
                 perspective_n, gt_n, common_mask
@@ -71,6 +80,7 @@ def main():
         f"{'Perspective':>12s}"
     )
 
+    # Compare average angular errors and accuracy thresholds.
     for m in [
         "mean_deg", "median_deg",
         "rmse_deg", "p11", "p22", "p30"
